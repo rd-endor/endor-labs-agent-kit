@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
+import pytest
 import yaml
 
 from conftest import repo_root
@@ -11,7 +13,11 @@ from endor_agent_kit.ai_sast_remediation import (
     lint_ai_sast_pr_body,
 )
 from endor_agent_kit.cli import main
-from endor_agent_kit.guardrails import check_catalog_guardrails
+from endor_agent_kit.guardrails import (
+    _check_antigravity_plugin_package,
+    _check_devin_plugin_package,
+    check_catalog_guardrails,
+)
 from endor_agent_kit.portable_runtime_conformance import (
     UNTRUSTED_CONTENT_BOUNDARY_PREFIX,
     required_runtime_control_ids,
@@ -25,6 +31,13 @@ from endor_agent_kit.validator import validate_recipe_file
 CLAUDE_CODE_ALWAYS_DENIED = {
     "Task",
     "Agent",
+    # Workflow and ToolSearch reach the same two surfaces that denying Task and
+    # Agent exists to close: Workflow spawns subagents, and ToolSearch loads
+    # tool schemas that the deny-list has never seen and so cannot name. A
+    # deny-list that leaves either open denies the front door and not the side
+    # one.
+    "Workflow",
+    "ToolSearch",
     "NotebookRead",
     "NotebookEdit",
     "WebFetch",
@@ -473,3 +486,201 @@ def _disallowed_tools(frontmatter: str) -> set[str]:
             values = line.split(":", 1)[1].strip()
             return {item.strip() for item in values.split(",") if item.strip()}
     raise AssertionError("missing disallowedTools frontmatter")
+
+
+_ANTIGRAVITY_PACKAGE = Path("plugins") / "antigravity" / "endor-labs-agent-kit"
+_DROP = object()
+
+
+def _antigravity_manifest_errors(
+    tmp_path: Path, overrides: dict, *, drop_logo: bool = False
+) -> list[str]:
+    package = tmp_path / _ANTIGRAVITY_PACKAGE
+    shutil.copytree(repo_root() / _ANTIGRAVITY_PACKAGE, package)
+    manifest_path = package / "plugin.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    for key, value in overrides.items():
+        if value is _DROP:
+            manifest.pop(key)
+        else:
+            manifest[key] = value
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    if drop_logo:
+        (package / "assets" / "logo.png").unlink()
+    errors: list[str] = []
+    _check_antigravity_plugin_package(tmp_path, package, errors)
+    return errors
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        pytest.param({}, id="unchanged"),
+        pytest.param({"description": "x" * 120}, id="description-120"),
+        pytest.param({"description": "x" * 160}, id="description-160"),
+        pytest.param({"suggestedPrompts": ["one"]}, id="one-prompt"),
+    ],
+)
+def test_antigravity_manifest_guardrail_accepts(tmp_path, overrides):
+    assert _antigravity_manifest_errors(tmp_path, overrides) == []
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected"),
+    [
+        pytest.param({"skills": ["./skills"]}, "unsupported fields: skills", id="unsupported-field"),
+        *[
+            pytest.param(
+                {field: _DROP},
+                f"missing Marketplace-required field {field}",
+                id=f"missing-{field}",
+            )
+            for field in ("displayName", "version", "logo", "suggestedPrompts", "author")
+        ],
+        pytest.param({"displayName": "Endor"}, "displayName must be", id="display-name"),
+        pytest.param({"version": "9.9.9"}, "version must match", id="version-mismatch"),
+        pytest.param({"version": "2.2"}, "MAJOR.MINOR.PATCH", id="version-not-semver"),
+        pytest.param({"description": "x" * 119}, "(got 119)", id="description-119"),
+        pytest.param({"description": "x" * 161}, "(got 161)", id="description-161"),
+        pytest.param({"logo": "assets/other.png"}, "logo must reference", id="logo-path"),
+        pytest.param({"suggestedPrompts": []}, "suggestedPrompts must", id="no-prompts"),
+        pytest.param({"suggestedPrompts": ["a", "b", "c", "d"]}, "suggestedPrompts must", id="four-prompts"),
+        pytest.param({"suggestedPrompts": ["a", "  "]}, "suggestedPrompts must", id="blank-prompt"),
+        pytest.param({"suggestedPrompts": ["a", 1]}, "suggestedPrompts must", id="non-string-prompt"),
+        pytest.param(
+            {"author": {"name": "Endor Labs", "url": "https://www.endorlabs.com/"}},
+            "author must declare",
+            id="author-no-email",
+        ),
+        pytest.param(
+            {"author": {"name": "Someone", "email": "someone@example.com", "url": "https://example.com"}},
+            "author must declare",
+            id="author-name",
+        ),
+    ],
+)
+def test_antigravity_manifest_guardrail_rejects(tmp_path, overrides, expected):
+    errors = _antigravity_manifest_errors(tmp_path, overrides)
+
+    assert any(expected in error for error in errors), errors
+
+
+def test_antigravity_manifest_guardrail_rejects_missing_logo_file(tmp_path):
+    errors = _antigravity_manifest_errors(tmp_path, {}, drop_logo=True)
+
+    assert any("logo must reference" in error for error in errors), errors
+
+
+_DEVIN_PACKAGE = Path("plugins") / "devin" / "endor-labs"
+
+
+def _devin_package_errors(
+    tmp_path: Path,
+    *,
+    manifest_overrides: dict | None = None,
+    readme_replace: tuple[str, str] | None = None,
+    skill_replace: tuple[str, str, str] | None = None,
+) -> list[str]:
+    package = tmp_path / _DEVIN_PACKAGE
+    shutil.copytree(repo_root() / _DEVIN_PACKAGE, package)
+    if manifest_overrides:
+        manifest_path = package / ".devin-plugin" / "plugin.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        for key, value in manifest_overrides.items():
+            if value is _DROP:
+                manifest.pop(key)
+            else:
+                manifest[key] = value
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    if readme_replace:
+        readme = package / "README.md"
+        text = readme.read_text(encoding="utf-8")
+        readme.write_text(text.replace(*readme_replace), encoding="utf-8")
+    if skill_replace:
+        skill_id, old, new = skill_replace
+        skill = package / "skills" / skill_id / "SKILL.md"
+        text = skill.read_text(encoding="utf-8")
+        skill.write_text(text.replace(old, new), encoding="utf-8")
+    errors: list[str] = []
+    _check_devin_plugin_package(tmp_path, package, errors)
+    return errors
+
+
+def test_devin_plugin_guardrail_accepts(tmp_path):
+    assert _devin_package_errors(tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "expected"),
+    [
+        pytest.param(
+            {
+                "manifest_overrides": {
+                    "mcpServers": {
+                        "endor-cli-tools": {
+                            "command": "npx",
+                            "args": ["-y", "endorctl", "ai-tools", "mcp-server", "-n", "demo"],
+                        }
+                    }
+                }
+            },
+            "MCP args must be env-only",
+            id="forbidden-flag",
+        ),
+        pytest.param(
+            {
+                "manifest_overrides": {
+                    "mcpServers": {
+                        "endor-cli-tools": {
+                            "command": "npx",
+                            "args": ["-y", "endorctl", "ai-tools"],
+                        }
+                    }
+                }
+            },
+            "MCP args must match npx -y endorctl ai-tools mcp-server",
+            id="args-drift",
+        ),
+        pytest.param(
+            {"manifest_overrides": {"repository": "https://github.com/endorlabs/wrong"}},
+            "repository must be https://github.com/endorlabs/ai-plugins",
+            id="wrong-repository",
+        ),
+        pytest.param(
+            {"manifest_overrides": {"setup": {"notice": "set ENDOR_NAMESPACE"}}},
+            "setup.notice is not used",
+            id="setup-key-present",
+        ),
+        pytest.param(
+            {"readme_replace": ("ENDOR_NAMESPACE", "MISSING_NAMESPACE")},
+            "missing required prerequisite text 'ENDOR_NAMESPACE'",
+            id="missing-readme-prerequisite",
+        ),
+        pytest.param(
+            {
+                "skill_replace": (
+                    "endor-sast",
+                    'triggers: ["user", "model"]',
+                    "",
+                )
+            },
+            "must enable user and model triggers",
+            id="skill-missing-triggers",
+        ),
+        pytest.param(
+            {
+                "skill_replace": (
+                    "endor-sca",
+                    "## When to run",
+                    "## Timing notes",
+                )
+            },
+            "missing When to run section",
+            id="skill-missing-when-to-run",
+        ),
+    ],
+)
+def test_devin_plugin_guardrail_rejects(tmp_path, kwargs, expected):
+    errors = _devin_package_errors(tmp_path, **kwargs)
+
+    assert any(expected in error for error in errors), errors

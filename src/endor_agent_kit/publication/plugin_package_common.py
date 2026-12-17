@@ -10,7 +10,7 @@ from endor_agent_kit.publication.model_recommendations import model_recommendati
 
 PLUGIN_NAME = "endor-labs-agent-kit"
 PLUGIN_DISPLAY_NAME = "Endor Labs Agent Kit"
-PLUGIN_VERSION_FALLBACK = "2.2.1"
+PLUGIN_VERSION_FALLBACK = "2.3.2"
 ENDOR_BRAND_GREEN = "#26D07C"
 LOGO_FILENAME = "logo.png"
 LOGO_PATH = f"assets/{LOGO_FILENAME}"
@@ -150,7 +150,7 @@ def plugin_packages_readme() -> str:
         "  public marketplace metadata under `../.agents/plugins/marketplace.json`,",
         "  and local validation metadata under `codex/.agents/plugins/marketplace.json`.",
         "- `codex-directory/endor-labs-agent-kit/`: Universal Plugins Directory",
-        "  skills-only package with 11 canonical workflow skills, one setup skill,",
+        "  skills-only package with 12 canonical workflow skills, one setup skill,",
         "  and skill-local runtime helpers. It excludes installers, custom",
         "  agents, hooks, MCP/apps, and model pins.",
         "- `claude/endor-labs-agent-kit/`: Claude Code plugin package with setup skill,",
@@ -167,6 +167,9 @@ def plugin_packages_readme() -> str:
         "- `antigravity/endor-labs-agent-kit/`: Antigravity CLI plugin package with",
         "  setup skill, Antigravity workflow skills, subagents, minimal assets, and",
         "  a root `plugin.json` validated with `agy plugin validate`.",
+        "- `devin/endor-labs/`: Devin Marketplace MCP package with env-only",
+        "  `endor-cli-tools` stdio launch and Knowledge skills for SAST, SCA, and",
+        "  secrets. Authored under `source/plugin-support/devin/`.",
         "",
         "In the Agent Kit source repo, the Cursor package is generated at repository root as `.cursor-plugin/`,",
         f"root `agents/`, root `skills/`, root advisory `hooks/`, and `{LOGO_PATH}`",

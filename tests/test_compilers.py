@@ -16,12 +16,13 @@ from endor_agent_kit.compilers import (
     compile_raw,
 )
 from endor_agent_kit.compilers.claude_code import _disallowed_tools
+from endor_agent_kit.profile_contracts import compile_profile_contract
 from endor_agent_kit.recipe import HostCapabilities, EndorAgentRecipe
 
 from conftest import GeneratedCatalog, repo_root
 
 
-ENTERPRISE_EDITION_SHA256 = "cf57c08bb3be3ac976ef487287319d10bc184c28726a965dea162bd887ccfc30"
+ENTERPRISE_EDITION_SHA256 = "9b7889f093119d8e9be5dd67483931707d91b10dfc2c54dc253ebe7231500d2b"
 
 
 def _copy_agent(tmp_path: Path) -> Path:
@@ -104,6 +105,7 @@ def test_claude_code_compiler_emits_named_profile_variants_in_same_edition_bundl
     scoped = (target / "dist" / "claude-code" / "enterprise-edition" / "sca-remediation-evidence-check.md").read_text()
     selection = (target / "dist" / "claude-code" / "enterprise-edition" / "sca-remediation-selection-plan.md").read_text()
     base = (target / "dist" / "claude-code" / "enterprise-edition" / "sca-remediation.md").read_text()
+    selection_contract = compile_profile_contract("sca-remediation", "selection-plan")
     assert "name: sca-remediation-evidence-check" in scoped
     assert "Profiles: `evidence-check`" in scoped
     assert "`selection-plan` - Selection Plan" not in scoped
@@ -116,8 +118,10 @@ def test_claude_code_compiler_emits_named_profile_variants_in_same_edition_bundl
         "project_resolution",
         "evidence_queries",
         "selected_remediation",
+        "dependency_graph_audit",
     ):
         assert f"`{field}`" in selection
+    assert "dependency_graph_audit" in selection_contract.output_fields
     assert '"remediation_candidates": []' not in selection
     assert '"patch_plan": []' not in selection
     assert '"tickets": []' not in selection
@@ -510,6 +514,47 @@ def _prompt_budget(relative_path: str) -> int:
     if agent_id == "dependency-reviewer":
         # Preserve the evidence ledger and dual human/structured response modes.
         return 20_050
+    if agent_id == "continuous-pentesting":
+        # The largest prompt in the kit, and most of it is safety contract
+        # rather than guidance. Before cutting anything here, note that these
+        # do not compact without changing what the agent will do:
+        #
+        #   - the rules keeping it from sending its own request, from reading
+        #     an absent observation as a false positive, and from claiming
+        #     production exploitability
+        #   - the six cited decision-procedure fields and the exhibit headings,
+        #     which are the deliverable
+        #   - the application-wide path prefix step, without which the agent
+        #     reports a path that is wrong wherever a global prefix is set
+        #   - every verb reaching one registration line, since naming one
+        #     under-reports the surface and only ever misses a route
+        #   - the authorization locus as a located fact, never a working control
+        #   - cross-pass agreement compared on a normalized path, bounded so it
+        #     cannot merge two distinct routes into a false unanimity
+        #   - what the anchor means by the same API: the same call target, not
+        #     the same effect. Passes agree on the wrong answer otherwise, so
+        #     unanimity cannot catch it and only the rule can
+        #   - the limit of what redaction removes, which is recognised
+        #     credentials and not every secret. Overstating it would have a
+        #     reader share an evidence directory believing it safe
+        #
+        # Each is stated with its reasoning, because a bare prohibition is the
+        # kind a model talks itself out of.
+        #
+        # The request plan is the one addition that buys a capability rather
+        # than a correctness rule. Its shape rules live in the structured
+        # output contract, where a malformed plan is rejected rather than
+        # discouraged, and the prompt carries only what the agent must decide.
+        # Prose is the expensive place to put a rule a schema can enforce.
+        #
+        # Measured against the Codex TOML, whose escaping is the widest. The
+        # headroom is deliberately small. This number has moved up repeatedly
+        # and every move was argued on its own; the trend is the thing to
+        # watch. The honest ways down are a compaction pass that measures what
+        # it returned, or splitting the workflow -- never a quiet deletion or
+        # an omit marker chosen to dodge the number. The next change here
+        # should be that restructuring pass rather than another raise.
+        return 36_100
     if agent_id == "oss-upgrade-investigator":
         # Exact compact VersionUpgrade candidate/detail masks add source-level
         # prompt bytes while avoiding much larger unbounded response bodies.
@@ -545,10 +590,25 @@ def _prompt_budget(relative_path: str) -> int:
         # evidence-ledger/count, validation-backed risk-decision, and strict
         # selection-plan nested-key contracts. The compact selection-evidence
         # projection, manifest-overlap reconciliation, and source/delivery
-        # capability preflight are quality-critical. This measured,
-        # agent-specific ceiling leaves under 500 characters above the largest
-        # generated host artifact. Scoped profiles retain separate <70% checks.
-        return 51_600
+        # capability preflight and bounded Maven dependency-path audit are
+        # quality-critical. The exact dependency_graph_audit key/enum contract
+        # plus the bare-token validation_requirements and selection_blocked
+        # no-candidate rules (required so prompt-only hosts emit gate-valid
+        # audits), the consolidated audit section covering Maven, Gradle, the
+        # npm registry family, the PyPI registry family (pip/Poetry/
+        # Pipenv/uv), Go, NuGet, Bundler, and Cargo with the
+        # transitive-closure depth rule and per-manager mechanism table,
+        # the replay-driven inventory and replacement-format rules plus the
+        # selection-plan approved_low_risk ceiling rule, the replay-driven
+        # no-UIA counter-derivation and branch `+` normalization rules, the
+        # NuGet MSBuild-layering rules, the Bundler unified-resolution and
+        # require-false-suppression rules, and the Cargo patch/rename,
+        # lockfile-hold, and feature-suppression rules measure 67,884
+        # characters on the largest generated host artifact (the codex
+        # plugin TOML variant, whose escaping adds to the raw markdown's
+        # 67,406); retain bounded headroom. Scoped profiles retain separate
+        # <70% checks.
+        return 68_350
     if agent_id == "ai-sast-remediation":
         return 36_000
     if agent_id == "vulnerability-explainer":

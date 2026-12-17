@@ -79,19 +79,22 @@ def publish_codex_directory_plugin_package(
     if not codex_recipes:
         return None
 
+    # The official directory ships an exact curated set. An agent outside that
+    # set is simply not part of this package: select the curated ids rather
+    # than refuse to publish, so adding an agent to the kit cannot break the
+    # directory package. Putting a new agent in the directory stays a
+    # deliberate edit to CODEX_DIRECTORY_SKILL_IDS.
+    codex_recipes = [
+        prepared
+        for prepared in codex_recipes
+        if prepared.recipe.id in CODEX_DIRECTORY_SKILL_IDS
+    ]
     recipe_ids = [prepared.recipe.id for prepared in codex_recipes]
     duplicate_ids = sorted({agent_id for agent_id in recipe_ids if recipe_ids.count(agent_id) > 1})
-    unexpected_ids = sorted(set(recipe_ids) - set(CODEX_DIRECTORY_SKILL_IDS))
-    if duplicate_ids or unexpected_ids:
-        details = []
-        if duplicate_ids:
-            details.append(f"duplicate ids: {', '.join(duplicate_ids)}")
-        if unexpected_ids:
-            details.append(f"unexpected ids: {', '.join(unexpected_ids)}")
+    if duplicate_ids:
         raise ValueError(
             "Codex official-directory publication requires the canonical workflow set ("
-            + "; ".join(details)
-            + ")"
+            f"duplicate ids: {', '.join(duplicate_ids)})"
         )
     if set(recipe_ids) < set(CODEX_DIRECTORY_SKILL_IDS):
         return None
@@ -268,7 +271,7 @@ def _render_setup_skill(
             "",
             "- Do not search for or install repository-marketplace custom agents from this public-directory package.",
             "- Start a new Codex task after installing or updating the plugin so all bundled skills are discoverable.",
-            "- Setup never runs scans, remediates findings, edits repositories, or changes Endor state.",
+            "- Setup never runs scans, remediates findings, or edits repositories.",
             "",
         ]
     )
@@ -300,18 +303,33 @@ def _codex_directory_manifest(version: str) -> dict[str, object]:
         "license": "MIT",
         "keywords": ["endor-labs", "security", "sca", "sast", "codex"],
         "skills": "./skills/",
+        # Listing presentation matches the live Universal Plugins Directory
+        # entry published for 2.2.2, so an uploaded ZIP imports the same
+        # metadata the portal already shows instead of regressing it. The
+        # portal requires the support, privacy, and terms URLs on import.
         "interface": {
             "displayName": PLUGIN_DISPLAY_NAME,
             "shortDescription": "Endor security workflows",
             "longDescription": (
-                "Use eleven source-generated Endor Labs workflows plus a setup "
-                "skill to investigate, triage, plan, and remediate application "
-                "security and software supply-chain risks from Codex."
+                "Packaged AppSec workflows for SCA remediation, AI SAST triage, "
+                "CI/CD posture, malware response, findings review, Endor Labs "
+                "setup, and more."
             ),
             "developerName": "Endor Labs",
-            "category": "Developer Tools",
-            "capabilities": ["Security", "Investigation", "Remediation"],
+            "category": "Security",
+            "capabilities": [
+                "Security",
+                "Remediation",
+                "Investigation",
+                "Application Security",
+                "Agentic Workflows",
+                "Agentic Remediation",
+                "Agentic AppSec",
+            ],
             "websiteURL": "https://www.endorlabs.com/",
+            "supportURL": "https://www.endorlabs.com/lp/contact-us",
+            "privacyPolicyURL": "https://www.endorlabs.com/legal/privacy-policy",
+            "termsOfServiceURL": "https://www.endorlabs.com/legal/terms-of-use",
             "defaultPrompt": [
                 "Browse and summarize my active Endor findings.",
                 "Investigate an Endor vulnerability and explain its impact.",

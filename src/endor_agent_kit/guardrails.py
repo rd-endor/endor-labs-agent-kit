@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
 from typing import Any
 
 import yaml
@@ -34,6 +35,12 @@ CLAUDE_CODE_ALWAYS_DENIED = frozenset(
     {
         "Task",
         "Agent",
+        # Workflow and ToolSearch reach the same surfaces that denying Task and
+        # Agent exists to close. Workflow spawns subagents; ToolSearch loads
+        # schemas for tools this list has never seen, and so cannot name. A
+        # deny-list that leaves either open denies the front door only.
+        "Workflow",
+        "ToolSearch",
         "NotebookRead",
         "NotebookEdit",
         "WebFetch",
@@ -346,24 +353,35 @@ def _check_source_recipes(root: Path, errors: list[str]) -> None:
                 allow_template_identity=True,
             ):
                 errors.append(f"{_rel(root, instructions_path)}: {error}")
-        if recipe.get("safety_class") != "mutating":
-            if recipe.get("mutations") not in (None, []):
-                errors.append(f"{_rel(root, recipe_file)}: read-only recipe declares mutations")
-            continue
+        is_mutating_recipe = recipe.get("safety_class") == "mutating"
+        if not is_mutating_recipe and recipe.get("mutations") not in (None, []):
+            errors.append(f"{_rel(root, recipe_file)}: read-only recipe declares mutations")
         actions = _load_recipe_actions(root, recipe_file, recipe, errors)
         mutating_actions = [
             action
             for action in actions
             if isinstance(action, dict) and action.get("safety_class") == "mutating"
         ]
-        if not mutating_actions:
+        if is_mutating_recipe and not mutating_actions:
             errors.append(f"{_rel(root, recipe_file)}: mutating recipe has no mutating actions")
+        # Checked for every recipe, not only mutating ones: a read_only or
+        # dry_run recipe that declares an adapter-backed mutating action still
+        # owes the same confirmation gate, and skipping the check here was a
+        # fail-open path for exactly that shape.
         for action in mutating_actions:
             if action.get("confirmation_required") is not True:
                 errors.append(
                     f"{_rel(root, recipe_file)}: mutating action "
                     f"{action.get('id', '<unknown>')!r} must require confirmation"
                 )
+            if not is_mutating_recipe and action.get("availability", "available") == "available":
+                errors.append(
+                    f"{_rel(root, recipe_file)}: mutating action "
+                    f"{action.get('id', '<unknown>')!r} must be requires_adapter or unavailable "
+                    f"in a {recipe.get('safety_class')} recipe"
+                )
+        if not is_mutating_recipe:
+            continue
         if recipe.get("id") in {"sca-remediation", "ai-sast-remediation"}:
             if not any(action.get("kind") == "ticket.create" for action in mutating_actions):
                 errors.append(f"{_rel(root, recipe_file)}: remediation recipe must declare ticket.create")
@@ -649,6 +667,10 @@ def _check_plugins(root: Path, errors: list[str]) -> None:
     antigravity_package = plugins_root / "antigravity" / "endor-labs-agent-kit"
     if antigravity_package.is_dir():
         _check_antigravity_plugin_package(root, antigravity_package, errors)
+
+    devin_package = plugins_root / "devin" / "endor-labs"
+    if devin_package.is_dir():
+        _check_devin_plugin_package(root, devin_package, errors)
 
     _check_unexpected_plugin_hooks(root, plugins_root, errors)
 
@@ -1354,17 +1376,12 @@ def _check_advisory_plugin_hooks(
     errors: list[str],
     host_label: str,
     command_uses_quoted_script: bool = False,
-    hook_namespace: str | None = None,
 ) -> None:
     hooks = _load_json_mapping(root, hooks_json_path, errors)
     if not hooks:
         return
 
-    if hook_namespace is not None and set(hooks) != {hook_namespace}:
-        errors.append(
-            f"{_rel(root, hooks_json_path)}: {host_label} hooks must be nested under {hook_namespace!r}"
-        )
-    hook_events = _dict(hooks.get(hook_namespace or "hooks"))
+    hook_events = _dict(hooks.get("hooks"))
     if set(hook_events) != expected_events:
         errors.append(
             f"{_rel(root, hooks_json_path)}: {host_label} hook events must be {sorted(expected_events)}"
@@ -1617,21 +1634,70 @@ def _check_antigravity_plugin_package(
     errors: list[str],
 ) -> None:
     manifest_path = antigravity_package / "plugin.json"
+    manifest_label = "plugins/antigravity/endor-labs-agent-kit/plugin.json"
     manifest = _load_json_mapping(root, manifest_path, errors)
     if manifest:
-        allowed_fields = {"$schema", "name", "description"}
+        # Field set follows the Antigravity Plugin Marketplace publishing guide.
+        # Component path overrides ("skills", "mcpServers") stay out so the
+        # package keeps the documented default layout, and "disabled" stays out
+        # so the plugin installs enabled.
+        allowed_fields = {
+            "$schema",
+            "name",
+            "description",
+            "displayName",
+            "version",
+            "logo",
+            "suggestedPrompts",
+            "category",
+            "keywords",
+            "author",
+            "homepage",
+            "repository",
+            "license",
+        }
         unsupported_fields = sorted(set(manifest) - allowed_fields)
         if unsupported_fields:
             errors.append(
-                "plugins/antigravity/endor-labs-agent-kit/plugin.json: unsupported fields: "
-                + ", ".join(unsupported_fields)
+                f"{manifest_label}: unsupported fields: " + ", ".join(unsupported_fields)
             )
         if manifest.get("$schema") != "https://antigravity.google/schemas/v1/plugin.json":
             errors.append(
-                "plugins/antigravity/endor-labs-agent-kit/plugin.json: $schema must use the official Antigravity plugin schema"
+                f"{manifest_label}: $schema must use the official Antigravity plugin schema"
             )
         if manifest.get("name") != "endor-labs-agent-kit":
-            errors.append("plugins/antigravity/endor-labs-agent-kit/plugin.json: name must be endor-labs-agent-kit")
+            errors.append(f"{manifest_label}: name must be endor-labs-agent-kit")
+        # Marketplace-required fields.
+        for field in ("displayName", "version", "logo", "suggestedPrompts", "author"):
+            if field not in manifest:
+                errors.append(f"{manifest_label}: missing Marketplace-required field {field}")
+        if manifest.get("displayName") != "Endor Labs Agent Kit":
+            errors.append(f"{manifest_label}: displayName must be Endor Labs Agent Kit")
+        version = str(manifest.get("version") or "")
+        if version != package_version():
+            errors.append(
+                f"{manifest_label}: version must match the source package version {package_version()}"
+            )
+        if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+            errors.append(f"{manifest_label}: version must be MAJOR.MINOR.PATCH")
+        description = str(manifest.get("description") or "")
+        if not 120 <= len(description) <= 160:
+            errors.append(
+                f"{manifest_label}: description should be 120-160 characters for Marketplace cards (got {len(description)})"
+            )
+        logo = str(manifest.get("logo") or "")
+        if logo != "assets/logo.png" or not (antigravity_package / logo).is_file():
+            errors.append(f"{manifest_label}: logo must reference the bundled assets/logo.png")
+        prompts = _list(manifest.get("suggestedPrompts"))
+        if not 1 <= len(prompts) <= 3 or any(
+            not isinstance(prompt, str) or not prompt.strip() for prompt in prompts
+        ):
+            errors.append(
+                f"{manifest_label}: suggestedPrompts must contain 1-3 non-empty strings"
+            )
+        author = _dict(manifest.get("author"))
+        if author.get("name") != "Endor Labs" or not author.get("email") or not author.get("url"):
+            errors.append(f"{manifest_label}: author must declare Endor Labs name, email, and url")
 
     setup = antigravity_package / "skills" / "endor-agent-kit-setup" / "SKILL.md"
     if not setup.is_file():
@@ -1686,6 +1752,8 @@ def _check_antigravity_plugin_package(
         if path.is_file() and path.name in forbidden_names:
             errors.append(f"{_rel(root, path)}: source-only file leaked into plugin package")
 
+    # agy runs hook commands with cwd at the plugin root and does not inject
+    # ${PLUGIN_ROOT}; docs/plugin-release-checklist.md records the versions checked.
     _check_advisory_plugin_hooks(
         root,
         hooks_json_path=antigravity_package / "hooks.json",
@@ -1694,8 +1762,75 @@ def _check_antigravity_plugin_package(
         command_prefix='bash ./hooks/',
         errors=errors,
         host_label="Antigravity",
-        hook_namespace="endor-labs-agent-kit",
     )
+
+
+
+def _check_devin_plugin_package(
+    root: Path,
+    devin_package: Path,
+    errors: list[str],
+) -> None:
+    manifest_path = devin_package / ".devin-plugin" / "plugin.json"
+    manifest = _load_json_mapping(root, manifest_path, errors)
+    if manifest:
+        if manifest.get("name") != "endor-labs":
+            errors.append(
+                "plugins/devin/endor-labs/.devin-plugin/plugin.json: name must be endor-labs"
+            )
+        if manifest.get("repository") != "https://github.com/endorlabs/ai-plugins":
+            errors.append(
+                "plugins/devin/endor-labs/.devin-plugin/plugin.json: repository must be "
+                "https://github.com/endorlabs/ai-plugins"
+            )
+        if "setup" in manifest:
+            errors.append(
+                "plugins/devin/endor-labs/.devin-plugin/plugin.json: setup.notice is not used; "
+                "keep prerequisites in README.md"
+            )
+        servers = _dict(manifest.get("mcpServers"))
+        server = _dict(servers.get("endor-cli-tools"))
+        args = _list(server.get("args"))
+        forbidden_flags = {"-n", "--api-key", "--api-secret"}
+        if any(str(arg) in forbidden_flags for arg in args):
+            errors.append(
+                "plugins/devin/endor-labs/.devin-plugin/plugin.json: MCP args must be env-only "
+                "(no -n/--api-key/--api-secret)"
+            )
+        if args != ["-y", "endorctl", "ai-tools", "mcp-server"]:
+            errors.append(
+                "plugins/devin/endor-labs/.devin-plugin/plugin.json: MCP args must match "
+                "npx -y endorctl ai-tools mcp-server"
+            )
+
+    readme = devin_package / "README.md"
+    if not readme.is_file():
+        errors.append(f"{_rel(root, readme)}: missing Devin package README")
+    else:
+        readme_text = readme.read_text(encoding="utf-8")
+        for required in (
+            "Developer Edition is not supported",
+            "ENDOR_NAMESPACE",
+            "ENDOR_API_CREDENTIALS_KEY",
+            "ENDOR_API_CREDENTIALS_SECRET",
+            "MCP_ENDOR_SCAN_PATH",
+        ):
+            if required not in readme_text:
+                errors.append(
+                    f"{_rel(root, readme)}: missing required prerequisite text {required!r}"
+                )
+
+    expected_skills = ("endor-sast", "endor-sca", "endor-secrets")
+    for skill_id in expected_skills:
+        skill = devin_package / "skills" / skill_id / "SKILL.md"
+        if not skill.is_file():
+            errors.append(f"{_rel(root, skill)}: missing Devin skill")
+            continue
+        text = skill.read_text(encoding="utf-8")
+        if 'triggers: ["user", "model"]' not in text and "triggers:\n  - user\n  - model" not in text:
+            errors.append(f"{_rel(root, skill)}: must enable user and model triggers")
+        if "## When to run" not in text:
+            errors.append(f"{_rel(root, skill)}: missing When to run section")
 
 
 def _check_portable(root: Path, errors: list[str]) -> None:

@@ -20,6 +20,7 @@ from endor_agent_kit.cli import main
 from endor_agent_kit.publication import HostArtifactPublication, RootCatalogAggregate
 from endor_agent_kit.publication.plugin_package_common import (
     COMPOSER_ICON_SHA256,
+    package_version,
     ENDOR_BRAND_GREEN,
     LOGO_SHA256,
     composer_icon_png,
@@ -900,6 +901,12 @@ def test_publish_recipes_with_plugins_writes_all_generated_plugin_packages(tmp_p
     assert "plugins/antigravity/endor-labs-agent-kit/hooks/enforce-agent-api.sh" in written_paths
     assert "plugins/antigravity/endor-labs-agent-kit/hooks/check-dep-install.sh" in written_paths
     assert "plugins/antigravity/endor-labs-agent-kit/hooks/check-manifest-edit.sh" in written_paths
+    assert "plugins/devin/endor-labs/.devin-plugin/plugin.json" in written_paths
+    assert "plugins/devin/endor-labs/README.md" in written_paths
+    assert "plugins/devin/endor-labs/logo.png" in written_paths
+    assert "plugins/devin/endor-labs/skills/endor-sast/SKILL.md" in written_paths
+    assert "plugins/devin/endor-labs/skills/endor-sca/SKILL.md" in written_paths
+    assert "plugins/devin/endor-labs/skills/endor-secrets/SKILL.md" in written_paths
     assert ".cursor-plugin/plugin.json" in written_paths
     assert ".cursor-plugin/marketplace.json" in written_paths
     assert "runtime/summarize_endor_artifact.py" in written_paths
@@ -926,8 +933,25 @@ def test_publish_recipes_with_plugins_writes_all_generated_plugin_packages(tmp_p
     assert not stale_agent.exists()
     assert not list(dest.rglob("logo.svg"))
     canonical_logo = logo_png()
+    devin_logo = dest / "plugins" / "devin" / "endor-labs" / "logo.png"
     for logo_path in dest.rglob("logo.png"):
+        if logo_path == devin_logo:
+            # Devin Marketplace uses a wide brand mark distinct from Agent Kit square logos.
+            assert logo_path.read_bytes() != canonical_logo
+            continue
         assert logo_path.read_bytes() == canonical_logo
+    devin_manifest = json.loads(
+        (dest / "plugins" / "devin" / "endor-labs" / ".devin-plugin" / "plugin.json").read_text()
+    )
+    assert "setup" not in devin_manifest
+    assert devin_manifest["repository"] == "https://github.com/endorlabs/ai-plugins"
+    assert devin_manifest["mcpServers"]["endor-cli-tools"]["args"] == [
+        "-y",
+        "endorctl",
+        "ai-tools",
+        "mcp-server",
+    ]
+    assert "-n" not in devin_manifest["mcpServers"]["endor-cli-tools"]["args"]
 
     for agent_id in codex_agent_ids:
         assert f"plugins/codex/endor-labs-agent-kit/bundled-skills/{agent_id}/SKILL.md" in written_paths
@@ -998,7 +1022,7 @@ def test_publish_recipes_with_plugins_writes_all_generated_plugin_packages(tmp_p
     assert "github.com/endorlabs/endor-labs-agent-kit/blob/main/docs/getting-started.md" in plugins_readme
     assert "github.com/endorlabs/endor-labs-agent-kit/blob/main/docs/maintainer-guide.md" in plugins_readme
     assert plugin_manifest["name"] == "endor-labs-agent-kit"
-    assert plugin_manifest["version"] == "2.2.1"
+    assert plugin_manifest["version"] == package_version()
     assert plugin_manifest["skills"] == "./skills/"
     assert plugin_manifest["hooks"] == "./hooks/hooks.json"
     assert plugin_manifest["mcpServers"] == "./.mcp.json"
@@ -1026,7 +1050,7 @@ def test_publish_recipes_with_plugins_writes_all_generated_plugin_packages(tmp_p
         (dest / "plugins" / "claude" / "endor-labs-agent-kit" / ".claude-plugin" / "plugin.json").read_text()
     )
     assert claude_plugin_manifest["name"] == "endor-labs-agent-kit"
-    assert claude_plugin_manifest["version"] == "2.2.1"
+    assert claude_plugin_manifest["version"] == package_version()
     assert claude_plugin_manifest["displayName"] == "Endor Labs Agent Kit"
     assert "agents" not in claude_plugin_manifest
     assert "skills" not in claude_plugin_manifest
@@ -1091,13 +1115,28 @@ def test_publish_recipes_with_plugins_writes_all_generated_plugin_packages(tmp_p
     antigravity_hooks = json.loads(
         (dest / "plugins" / "antigravity" / "endor-labs-agent-kit" / "hooks.json").read_text()
     )
-    assert set(antigravity_hooks) == {"endor-labs-agent-kit"}
-    assert set(antigravity_hooks["endor-labs-agent-kit"]) == {
+    assert set(antigravity_hooks) == {"hooks"}
+    assert set(antigravity_hooks["hooks"]) == {
         "PreInvocation",
         "PreToolUse",
         "PostToolUse",
     }
     assert "run_command" in json.dumps(antigravity_hooks)
+    assert 'bash ./hooks/' in json.dumps(antigravity_hooks)
+    assert "PLUGIN_ROOT" not in json.dumps(antigravity_hooks)
+    # Antigravity shell commands run from the user's workspace, so no generated
+    # Antigravity text may point at a package-relative runtime helper.
+    antigravity_text_files = [
+        path
+        for path in (dest / "plugins" / "antigravity" / "endor-labs-agent-kit").rglob("*.md")
+        if path.is_file()
+    ]
+    assert antigravity_text_files
+    assert not [
+        path
+        for path in antigravity_text_files
+        if "python3 runtime/" in path.read_text(encoding="utf-8")
+    ]
     claude_discovery_terms = {
         "agentic remediation",
         "SAST remediation",
@@ -1149,11 +1188,15 @@ def test_publish_recipes_with_plugins_writes_all_generated_plugin_packages(tmp_p
     antigravity_plugin_manifest = json.loads(
         (dest / "plugins" / "antigravity" / "endor-labs-agent-kit" / "plugin.json").read_text()
     )
-    assert antigravity_plugin_manifest == {
-        "$schema": "https://antigravity.google/schemas/v1/plugin.json",
-        "description": "Endor Labs workflow skills and subagents for Antigravity CLI.",
-        "name": "endor-labs-agent-kit",
-    }
+    assert antigravity_plugin_manifest["$schema"] == "https://antigravity.google/schemas/v1/plugin.json"
+    assert antigravity_plugin_manifest["name"] == "endor-labs-agent-kit"
+    assert antigravity_plugin_manifest["displayName"] == "Endor Labs Agent Kit"
+    assert antigravity_plugin_manifest["version"] == package_version()
+    assert antigravity_plugin_manifest["logo"] == "assets/logo.png"
+    assert (dest / "plugins" / "antigravity" / "endor-labs-agent-kit" / "assets" / "logo.png").is_file()
+    assert len(antigravity_plugin_manifest["suggestedPrompts"]) == 3
+    assert antigravity_plugin_manifest["author"]["name"] == "Endor Labs"
+    assert antigravity_plugin_manifest["category"] == "Security"
     codex_directory_manifest = json.loads(
         (
             dest
@@ -1588,6 +1631,7 @@ def test_publish_recipes_with_plugins_writes_all_generated_plugin_packages(tmp_p
         ("codex", "endor-labs-agent-kit", "repository"),
         ("cursor", "endorlabs", "repository"),
         ("cursor-sdk", "endor-labs-agent-kit-cursor-sdk", "repository"),
+        ("devin", "endor-labs", "repository"),
         ("gemini", "endor-labs-agent-kit", "repository"),
     }
     packages = {
@@ -1677,6 +1721,15 @@ def test_publish_recipes_with_plugins_writes_all_generated_plugin_packages(tmp_p
         "name": "endor-labs-agent-kit-cursor-sdk",
         "path": "cursor-sdk",
         "version": cursor_plugin_manifest["version"],
+    }
+    assert packages[("devin", "endor-labs")] == {
+        "artifacts": packages[("devin", "endor-labs")]["artifacts"],
+        "display_name": "Endor Labs",
+        "host": "devin",
+        "included_agents": [],
+        "name": "endor-labs",
+        "path": "plugins/devin/endor-labs",
+        "version": gemini_plugin_manifest["version"],
     }
     package_artifact_paths = {
         artifact["path"]

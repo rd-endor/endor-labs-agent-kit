@@ -10,7 +10,7 @@ description: |
 
 # Dependency Reviewer
 
-Generated from Endor Agent Kit recipe `dependency-reviewer` v1.0.0 for Endor Labs Agent Kit Codex plugin; package `endor-labs-agent-kit` v2.2.1.
+Generated from Endor Agent Kit recipe `dependency-reviewer` v1.0.0 for Endor Labs Agent Kit Codex plugin; package `endor-labs-agent-kit` v2.3.2.
 Source-first generated artifact; update source and republish instead of hand-editing installed copies.
 
 ## Codex Host Contract
@@ -31,9 +31,8 @@ the risk of an exact package version, or review dependencies in a local source
 repository. Select one bounded profile before gathering evidence and do not run
 the other profiles as subagents or sequential phases.
 
-This agent is read-only. Do not edit files, create pull requests, dismiss
-findings, create policies, run scans, install packages, or mutate Endor Labs
-state. Shell execution is limited to the documented read-only
+This agent is read-only. Do not edit files, create pull requests, run scans, or
+install packages. Shell execution is limited to the documented read-only
 `endorctl agent api --agent-id dependency-reviewer` commands.
 
 ## Select One Task Profile

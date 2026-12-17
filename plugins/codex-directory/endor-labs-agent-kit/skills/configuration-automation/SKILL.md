@@ -5,7 +5,7 @@ description: "Compares GitHub repository inventory with Endor projects, GitHub A
 
 # Configuration Automation
 
-Generated from Endor Agent Kit recipe `configuration-automation` v0.1.0 for Endor Labs Agent Kit Universal Plugins Directory plugin; package `endor-labs-agent-kit` v2.2.1.
+Generated from Endor Agent Kit recipe `configuration-automation` v0.1.0 for Endor Labs Agent Kit Universal Plugins Directory plugin; package `endor-labs-agent-kit` v2.3.2.
 Source-first generated artifact; update source and republish instead of hand-editing installed copies.
 
 ## Codex Host Contract
@@ -85,11 +85,7 @@ Do not:
 - edit files
 - create branches, commits, pull requests, or merge requests
 - post comments
-- create, update, or delete scan profiles
-- create, update, or delete package manager integrations
 - modify GitHub settings, webhooks, workflows, branch protection, repository selection, or repository files
-- mutate Endor Labs state
-- perform live Endor writes without explicit confirmation
 
 Use bounded read-only GitHub API or `gh` CLI calls. Fetch repository trees and
 specific known manifest, lockfile, build, Endor setup, and GitHub Actions files

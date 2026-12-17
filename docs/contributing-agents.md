@@ -50,6 +50,14 @@ Recommended protection for `ai-plugins`:
 Use `.github/ISSUE_TEMPLATE/agent-proposal.md` when the agent idea needs review
 before source files exist.
 
+## 🔒 The Authorization Boundary Is Not Prompt Text
+
+Agent prompts do not describe which Endor operations an agent may perform. The
+Endor backend decides that for every agent token, so a prompt that restates the
+boundary adds no enforcement and drifts out of date as the backend changes. Keep
+the prohibitions nothing else enforces, such as running `endorctl scan`, editing
+files, opening pull requests, posting comments, or changing GitHub settings.
+
 ## 🧪 New Agent Checklist
 
 A new public agent must include:
@@ -154,11 +162,13 @@ The workflow:
 13. validates the mirror
 14. opens or updates an `ai-plugins` PR
 
-Required secret:
+Required GitHub App credentials (see `docs/distribution-sync.md` for app setup
+and key rotation):
 
-| Secret | Purpose |
-| --- | --- |
-| `AI_PLUGINS_SYNC_TOKEN` | Fine-grained token or GitHub App installation token with `contents:write` and `pull-requests:write` on `endorlabs/ai-plugins`. |
+| Name | Kind | Purpose |
+| --- | --- | --- |
+| `AI_PLUGINS_APP_CLIENT_ID` | Variable | Client ID of the GitHub App installed on `endorlabs/ai-plugins` with `contents:write`, `pull-requests:write`, and `workflows:write`. |
+| `AI_PLUGINS_APP_PRIVATE_KEY` | Secret | Private key for that app, used to mint a per-run installation token. |
 
 Optional repository variables:
 

@@ -22,9 +22,11 @@ from endor_agent_kit.publication.codex_directory_plugin import (
     CODEX_DIRECTORY_PACKAGE_ROOT,
     CODEX_DIRECTORY_SETUP_SKILL_ID,
     CODEX_DIRECTORY_SKILL_IDS,
+    _codex_directory_manifest,
     publish_codex_directory_plugin_package,
 )
 from endor_agent_kit.publication.coordinator import HostArtifactPublication
+from endor_agent_kit.publication.plugin_package_common import package_version
 from endor_agent_kit.publisher import publish_recipes
 from scripts.build_codex_directory_submission import build_archive, validate_package
 
@@ -188,7 +190,16 @@ def test_partial_publication_preserves_official_directory_and_manifest_record(
     assert _tree_digest(_package(catalog)) == before_digest
 
 
-def test_official_directory_publisher_rejects_noncanonical_codex_id(tmp_path):
+def test_official_directory_publisher_excludes_a_noncanonical_codex_id(tmp_path):
+    """A codex-compatible agent outside the curated set is simply not in it.
+
+    The directory package ships an exact curated list. Refusing to publish at
+    all when the kit gains a twelfth agent coupled every new agent to this
+    package; selecting the curated ids keeps the shipped set identical while
+    letting the kit grow. Adding an agent to the directory stays a deliberate
+    edit to CODEX_DIRECTORY_SKILL_IDS.
+    """
+
     prepared = prepare_source_recipe(
         repo_root() / "source" / "agents" / "findings-browser" / "recipe.yaml"
     )
@@ -197,8 +208,32 @@ def test_official_directory_publisher_rejects_noncanonical_codex_id(tmp_path):
         recipe=replace(prepared.recipe, id="unexpected-workflow"),
     )
 
-    with pytest.raises(ValueError, match="unexpected ids: unexpected-workflow"):
-        publish_codex_directory_plugin_package((unexpected,), tmp_path)
+    # Alone, it is not the curated set, so there is no package to publish.
+    assert publish_codex_directory_plugin_package((unexpected,), tmp_path) is None
+
+    canonical = [
+        prepare_source_recipe(
+            repo_root() / "source" / "agents" / agent_id / "recipe.yaml"
+        )
+        for agent_id in CODEX_DIRECTORY_SKILL_IDS
+    ]
+    publication = publish_codex_directory_plugin_package(
+        (*canonical, unexpected), tmp_path
+    )
+
+    assert publication is not None
+    skills = {path.name for path in (tmp_path / CODEX_DIRECTORY_PACKAGE_ROOT / "skills").iterdir()}
+    assert "unexpected-workflow" not in skills
+    assert set(CODEX_DIRECTORY_SKILL_IDS) <= skills
+
+
+def test_official_directory_publisher_rejects_a_duplicate_codex_id(tmp_path):
+    prepared = prepare_source_recipe(
+        repo_root() / "source" / "agents" / "findings-browser" / "recipe.yaml"
+    )
+
+    with pytest.raises(ValueError, match="duplicate ids: findings-browser"):
+        publish_codex_directory_plugin_package((prepared, prepared), tmp_path)
 
 
 def test_catalog_plugin_channels_round_trip_and_replace_independently(tmp_path):
@@ -346,3 +381,80 @@ def test_submission_archive_is_deterministic_and_has_one_plugin_root(
         assert names
         assert all(name.startswith("endor-labs-agent-kit/") for name in names)
         assert all(".." not in Path(name).parts for name in names)
+
+
+def test_directory_manifest_carries_the_published_listing_metadata():
+    interface = _codex_directory_manifest(package_version())["interface"]
+
+    # The Universal Plugins Directory portal imports listing presentation from
+    # the manifest and requires the support, privacy, and terms URLs. These
+    # values are the ones already published and accepted for the live listing.
+    assert interface["category"] == "Security"
+    assert interface["longDescription"] == (
+        "Packaged AppSec workflows for SCA remediation, AI SAST triage, "
+        "CI/CD posture, malware response, findings review, Endor Labs setup, "
+        "and more."
+    )
+    assert interface["capabilities"] == [
+        "Security",
+        "Remediation",
+        "Investigation",
+        "Application Security",
+        "Agentic Workflows",
+        "Agentic Remediation",
+        "Agentic AppSec",
+    ]
+    for key, url in {
+        "websiteURL": "https://www.endorlabs.com/",
+        "supportURL": "https://www.endorlabs.com/lp/contact-us",
+        "privacyPolicyURL": "https://www.endorlabs.com/legal/privacy-policy",
+        "termsOfServiceURL": "https://www.endorlabs.com/legal/terms-of-use",
+    }.items():
+        assert interface[key] == url
+        assert url.startswith("https://")
+
+
+def _rewrite_directory_manifest(catalog: Path, mutate) -> None:
+    manifest_path = _package(catalog) / ".codex-plugin" / "plugin.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    mutate(manifest["interface"])
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("mutate", "expected"),
+    [
+        pytest.param(
+            lambda interface: interface.pop("supportURL"),
+            "plugin.json: interface.supportURL is required",
+            id="missing-support-url",
+        ),
+        pytest.param(
+            lambda interface: interface.__setitem__(
+                "privacyPolicyURL", "http://www.endorlabs.com/legal/privacy-policy"
+            ),
+            "plugin.json: interface.privacyPolicyURL must be an https URL with a hostname",
+            id="http-privacy-url",
+        ),
+        pytest.param(
+            lambda interface: interface.__setitem__("termsOfServiceURL", "https:///terms"),
+            "plugin.json: interface.termsOfServiceURL must be an https URL with a hostname",
+            id="terms-url-without-host",
+        ),
+    ],
+)
+def test_submission_validator_rejects_missing_or_insecure_listing_urls(
+    tmp_path,
+    generated_catalog: GeneratedCatalog,
+    mutate,
+    expected,
+):
+    catalog = tmp_path / "catalog"
+    shutil.copytree(generated_catalog.root, catalog)
+    _rewrite_directory_manifest(catalog, mutate)
+
+    report = validate_package(catalog)
+
+    # Editing plugin.json without refreshing manifest.json also trips the hash
+    # and size checks, so assert on the URL error specifically.
+    assert any(expected in error for error in report["errors"]), report["errors"]
